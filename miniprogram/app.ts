@@ -7,7 +7,7 @@ App<IAppOption>({
      *
      * 真机预览勿用 localhost。当前为本机 en0 局域网 IP（换 WiFi 后需重查并修改）。
      */
-    h5BaseUrl: 'http://172.20.10.9:5174/',
+    h5BaseUrl: 'http://172.20.10.9:5174',
     h5HomePath: '/app/home',
     lastWebviewH5Path: '',
   },

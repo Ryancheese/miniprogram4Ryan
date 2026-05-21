@@ -9,8 +9,10 @@ function appendQuery(url: string, key: string, value: string) {
   return `${url}${divider}${key}=${encodeURIComponent(value)}`
 }
 
-/** 与 web-view 内 H5 路由同步，避免从 launch-ebl 等子页返回后 onLoad 无 path 被误设为首页（进而用过期 token 打首页接口、提示登录失效） */
 const LAST_H5_PATH_STORAGE_KEY = 'mp_shell_last_h5_path'
+const EBL_QRINFO_STORAGE_KEY = 'mp_shell_ebl_qrinfo'
+const EBL_QRID_STORAGE_KEY = 'mp_shell_ebl_qrid'
+const EBL_LOG = '[EBL跳转-壳]'
 
 function resolveWebviewRelativePath(
   app: IAppOption,
@@ -31,6 +33,44 @@ function resolveWebviewRelativePath(
   return app.globalData.h5HomePath
 }
 
+function rememberH5Path(app: IAppOption, path: string) {
+  app.globalData.lastWebviewH5Path = path
+  try {
+    wx.setStorageSync(LAST_H5_PATH_STORAGE_KEY, path)
+  } catch {
+    // ignore
+  }
+}
+
+function storeEblLaunchParams(payload: Record<string, unknown>) {
+  const qrid = String(payload.qrid ?? '').trim()
+  const qrinfo = String(payload.qrinfo ?? '').trim()
+  const h5Path = String(payload.h5Path ?? '').trim()
+
+  if (h5Path) {
+    const app = getApp<IAppOption>()
+    rememberH5Path(app, h5Path)
+  }
+  if (qrinfo) {
+    try {
+      wx.setStorageSync(EBL_QRINFO_STORAGE_KEY, qrinfo)
+    } catch {
+      // ignore
+    }
+  }
+  if (qrid) {
+    try {
+      wx.setStorageSync(EBL_QRID_STORAGE_KEY, qrid)
+    } catch {
+      // ignore
+    }
+  }
+  console.log(EBL_LOG, 'webview 已备份 EBL 参数', {
+    qrid: qrid || '(空)',
+    qrinfoLength: qrinfo.length,
+  })
+}
+
 Page({
   data: {
     webviewUrl: '',
@@ -39,12 +79,7 @@ Page({
     const app = getApp<IAppOption>()
     const relativePath = resolveWebviewRelativePath(app, options)
 
-    app.globalData.lastWebviewH5Path = relativePath
-    try {
-      wx.setStorageSync(LAST_H5_PATH_STORAGE_KEY, relativePath)
-    } catch {
-      // ignore
-    }
+    rememberH5Path(app, relativePath)
 
     const rawUrl = /^https?:\/\//.test(relativePath)
       ? relativePath
@@ -59,14 +94,23 @@ Page({
   },
   onWebViewMessage(e: WechatMiniprogram.WebViewMessage) {
     const list = e.detail.data as Array<Record<string, unknown>>
-    const last = list[list.length - 1]
-    if (!last || last.type !== 'h5Route' || typeof last.path !== 'string') return
+    if (!Array.isArray(list) || !list.length) return
+
     const app = getApp<IAppOption>()
-    app.globalData.lastWebviewH5Path = last.path
-    try {
-      wx.setStorageSync(LAST_H5_PATH_STORAGE_KEY, last.path)
-    } catch {
-      // ignore
+
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const item = list[i]
+      if (!item || typeof item !== 'object') continue
+      if (item.type === 'storeEblLaunchParams') {
+        storeEblLaunchParams(item)
+      }
+    }
+
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const item = list[i]
+      if (item?.type === 'h5Route' && typeof item.path === 'string') {
+        rememberH5Path(app, item.path)
+      }
     }
   },
 })

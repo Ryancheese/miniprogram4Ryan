@@ -1,8 +1,9 @@
-/** 由 H5 web-view 内 wx.miniProgram.navigateTo 打开；在用户点击后再 wx.navigateToMiniProgram（onLoad 里直接调起常被微信判定为非用户手势而失败） */
+/** 由 H5 web-view 内 wx.miniProgram.navigateTo 打开；壳内二次确认后再 wx.navigateToMiniProgram */
 const DEFAULT_EBL_APP_ID = 'wxc5511d8cbae242c0'
 const DEFAULT_EBL_PATH = 'pages/mini/sacnLogin/qrlogin'
 const LAST_H5_PATH_STORAGE_KEY = 'mp_shell_last_h5_path'
 const EBL_QRINFO_STORAGE_KEY = 'mp_shell_ebl_qrinfo'
+const EBL_QRID_STORAGE_KEY = 'mp_shell_ebl_qrid'
 
 type MiniProgramEnvVersion = 'develop' | 'trial' | 'release'
 
@@ -21,14 +22,6 @@ function eblShellLog(step: string, detail?: Record<string, unknown>) {
   } else {
     console.log(EBL_LOG, step)
   }
-}
-
-function eblShellLogQrinfoFull(step: string, qrinfo: string) {
-  const s = String(qrinfo || '')
-  console.log(EBL_LOG, step, { length: s.length })
-  console.log(`${EBL_LOG} ${step} >>> qrinfo 完整内容开始 >>>`)
-  console.log(s)
-  console.log(`${EBL_LOG} ${step} <<< qrinfo 完整内容结束 <<<`)
 }
 
 function decodeQueryValue(raw: string | undefined): string {
@@ -61,10 +54,20 @@ function parseQrinfoObject(qrinfo: string): Record<string, unknown> | null {
   }
 }
 
+function readStoredQrinfo(): string {
+  try {
+    const stored = wx.getStorageSync(EBL_QRINFO_STORAGE_KEY)
+    return typeof stored === 'string' ? stored : ''
+  } catch {
+    return ''
+  }
+}
+
 Page({
   data: {
     targetAppId: DEFAULT_EBL_APP_ID,
     targetPath: DEFAULT_EBL_PATH,
+    qrid: '',
     qrinfo: '',
     envVersion: 'release' as MiniProgramEnvVersion,
     opening: false,
@@ -73,27 +76,20 @@ Page({
     const targetAppId = query.appId ? decodeQueryValue(query.appId) : DEFAULT_EBL_APP_ID
     const targetPath = normalizeEblPath(query.path ? decodeQueryValue(query.path) : DEFAULT_EBL_PATH)
     const h5Path = query.h5Path ? decodeQueryValue(query.h5Path) : ''
-    const qrinfoRawInQuery = query.qrinfo ?? ''
-    let qrinfo = qrinfoRawInQuery ? decodeQueryValue(qrinfoRawInQuery) : ''
-    if (qrinfoRawInQuery) {
-      eblShellLog('A0 query.qrinfo 原始', {
-        rawLength: qrinfoRawInQuery.length,
-        decodedLength: qrinfo.length,
-      })
-      eblShellLogQrinfoFull('A0 壳收到的 qrinfo（来自 URL）', qrinfo)
-    }
+    const qrid = query.qrid ? decodeQueryValue(query.qrid) : ''
+    let qrinfo = query.qrinfo ? decodeQueryValue(query.qrinfo) : ''
     if (!qrinfo) {
-      try {
-        const stored = wx.getStorageSync(EBL_QRINFO_STORAGE_KEY)
-        if (typeof stored === 'string' && stored) {
-          qrinfo = stored
-        }
-      } catch {
-        // ignore
-      }
+      qrinfo = readStoredQrinfo()
     } else {
       try {
         wx.setStorageSync(EBL_QRINFO_STORAGE_KEY, qrinfo)
+      } catch {
+        // ignore
+      }
+    }
+    if (qrid) {
+      try {
+        wx.setStorageSync(EBL_QRID_STORAGE_KEY, qrid)
       } catch {
         // ignore
       }
@@ -115,11 +111,11 @@ Page({
       targetPath,
       envVersion,
       h5Path: h5Path || '(空)',
-      qrinfoFromQuery: query.qrinfo ? '有' : '无',
+      qrid: qrid || '(空)',
       qrinfo: maskQrinfo(qrinfo),
     })
 
-    this.setData({ targetAppId, targetPath, qrinfo, envVersion })
+    this.setData({ targetAppId, targetPath, qrid, qrinfo, envVersion })
     this.confirmAndOpen()
   },
   openTargetMiniProgram() {
@@ -152,26 +148,23 @@ Page({
       })
       return
     }
-    const launchPayload = {
-      appId: targetAppId,
-      path: launchPath,
-      extraData: parsedQrinfoObject,
-      envVersion,
-    }
-    eblShellLogQrinfoFull('B0 qrinfo 原文（用于核对）', qrinfo)
+
     eblShellLog('B 用户确认，即将 navigateToMiniProgram', {
       appId: targetAppId,
       path: launchPath,
       envVersion,
       extraDataKeys: Object.keys(parsedQrinfoObject),
-      extraDataPreview: parsedQrinfoObject,
     })
 
     this.setData({ opening: true })
     wx.navigateToMiniProgram({
-      ...launchPayload,
+      appId: targetAppId,
+      path: launchPath,
+      extraData: parsedQrinfoObject,
+      envVersion,
       success: () => {
-        eblShellLog('C navigateToMiniProgram 成功（已打开电照小程序）')
+        eblShellLog('C navigateToMiniProgram 成功，回到 web-view 登录页')
+        wx.navigateBack({ delta: 1 })
       },
       fail: (err) => {
         console.error(EBL_LOG, 'C navigateToMiniProgram 失败', err)
@@ -211,14 +204,12 @@ Page({
     const enter = wx.getEnterOptionsSync?.()
     if (!enter) return
     const ref = enter.referrerInfo
-    if (ref?.appId && ref.appId !== wx.getAccountInfoSync?.().miniProgram?.appId) {
-      eblShellLog('D 从其他小程序返回 launch-ebl', {
+    const selfAppId = wx.getAccountInfoSync?.().miniProgram?.appId
+    if (ref?.appId && ref.appId !== selfAppId) {
+      eblShellLog('D 从其他小程序返回 launch-ebl，回到 web-view', {
         fromAppId: ref.appId,
-        extraDataKeys: ref.extraData ? Object.keys(ref.extraData as object) : [],
       })
+      wx.navigateBack({ delta: 1 })
     }
-  },
-  onTapBack() {
-    wx.navigateBack({ delta: 1 })
   },
 })
